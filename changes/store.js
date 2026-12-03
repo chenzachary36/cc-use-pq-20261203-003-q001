@@ -23,6 +23,45 @@ CREATE TABLE events (
   hash TEXT NOT NULL UNIQUE,
   body TEXT NOT NULL
 ) STRICT;
+CREATE TABLE condition_sets (
+  id TEXT PRIMARY KEY,
+  document TEXT NOT NULL,
+  preflight TEXT NOT NULL,
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE field_reports (
+  id TEXT PRIMARY KEY,
+  plan TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  condition TEXT NOT NULL,
+  step INTEGER,
+  fingerprint TEXT NOT NULL,
+  document TEXT NOT NULL,
+  assessment TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+`;
+
+const migrationV2 = `
+CREATE TABLE IF NOT EXISTS condition_sets (
+  id TEXT PRIMARY KEY,
+  document TEXT NOT NULL,
+  preflight TEXT NOT NULL,
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS field_reports (
+  id TEXT PRIMARY KEY,
+  plan TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  condition TEXT NOT NULL,
+  step INTEGER,
+  fingerprint TEXT NOT NULL,
+  document TEXT NOT NULL,
+  assessment TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
 `;
 
 export function database(file) {
@@ -30,10 +69,13 @@ export function database(file) {
   try {
     sql.exec('PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;');
     const version = sql.prepare('PRAGMA user_version').get().user_version;
-    must(version === 0 || version === 1, 'unsupported_database', '不支持的记录库版本');
+    must(version === 0 || version === 1 || version === 2, 'unsupported_database', '不支持的记录库版本');
     if (version === 0) {
       sql.exec(schema);
-      sql.exec('PRAGMA user_version=1');
+      sql.exec('PRAGMA user_version=2');
+    } else if (version === 1) {
+      sql.exec(migrationV2);
+      sql.exec('PRAGMA user_version=2');
     }
     sql.exec('COMMIT');
   } catch (error) {
@@ -122,4 +164,42 @@ export function snapshot(db, fingerprint) {
   const row = db.first('SELECT document FROM snapshots WHERE fingerprint=?', fingerprint);
   must(row, 'missing_snapshot', '对应拓扑快照已缺失');
   return JSON.parse(row.document);
+}
+
+export function unpackConditionSet(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    document: JSON.parse(row.document),
+    preflight: JSON.parse(row.preflight),
+    author: row.author,
+    createdAt: row.created_at
+  };
+}
+
+export function fetchConditionSet(db, id) {
+  return unpackConditionSet(db.first('SELECT id,document,preflight,author,created_at FROM condition_sets WHERE id=?', id));
+}
+
+export function listConditionSets(db) {
+  return db.all('SELECT id,document,preflight,author,created_at FROM condition_sets ORDER BY id')
+    .map(unpackConditionSet);
+}
+
+export function insertConditionSet(db, record) {
+  db.execute('INSERT INTO condition_sets VALUES (?,?,?,?,?)',
+    record.id, JSON.stringify(record.document), JSON.stringify(record.preflight),
+    record.author, record.createdAt);
+}
+
+export function fetchFieldReport(db, id) {
+  const row = db.first('SELECT id,plan,actor,condition,step,fingerprint,document,assessment,created_at FROM field_reports WHERE id=?', id);
+  if (!row) return null;
+  return { ...row, step: row.step ?? null, document: JSON.parse(row.document), assessment: JSON.parse(row.assessment) };
+}
+
+export function insertFieldReport(db, record) {
+  db.execute('INSERT INTO field_reports VALUES (?,?,?,?,?,?,?,?,?)',
+    record.id, record.plan, record.actor, record.condition, record.step ?? null,
+    record.fingerprint, JSON.stringify(record.document), JSON.stringify(record.assessment), record.createdAt);
 }

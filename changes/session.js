@@ -1,13 +1,19 @@
 import { contracts } from '../policy/contracts.js';
+import { conditionSet } from '../policy/conditions.js';
 import { normalizeTopology } from '../policy/topology.js';
 import { array, checkHash, date, description, digest, id, indexed, must, number, object, options, ordered } from '../policy/values.js';
 import { review } from '../verification/review.js';
+import { evaluateCatalog } from '../verification/scenarios.js';
+import { buildFieldAssessment } from '../verification/field.js';
 import { compareObservations } from '../verification/observations.js';
 import { verifyHistory } from './verification.js';
 import { restorationReport } from './recovery.js';
 import { append, ledger } from './history.js';
 import { applyStage, inspectPlan, normalizePlan } from './plan.js';
-import { database, fetchPlan, insertPlan, patchWorkspace, snapshot, updatePlan, workspace } from './store.js';
+import {
+  database, fetchPlan, insertPlan, patchWorkspace, snapshot, updatePlan, workspace,
+  fetchConditionSet, insertConditionSet, fetchFieldReport, insertFieldReport
+} from './store.js';
 
 function member(raw) {
   object(raw, ['id', 'role']);
@@ -91,11 +97,96 @@ export function openReview(file, clock = () => new Date().toISOString()) {
         }
         must(instance.current === document.base, 'base_mismatch', '变更引用了过期基线');
         const net = loadSnapshot(db, instance.current);
-        const preflight = inspectPlan(net, instance.promised, document);
+        const catalogs = new Map();
+        if (document.conditions !== null) {
+          const catalog = fetchConditionSet(db, document.conditions);
+          must(catalog, 'unknown_condition_catalog', '方案引用的线路切换工况目录尚未登记');
+          catalogs.set(document.conditions, catalog.document);
+        }
+        const preflight = inspectPlan(net, instance.promised, document, catalogs);
         const progress = { author: actor, status: 'proposed', approver: null, cursor: 0, observations: [] };
         insertPlan(db, { document, preflight, progress });
         writeEvent('proposed', { plan: document.id, actor, base: document.base, digest: digest(document) });
         return publicPlan({ document, preflight, progress });
+      });
+    },
+    registerConditions(operator, raw) {
+      const document = conditionSet(raw);
+      return db.write(() => {
+        const instance = workspace(db);
+        const actor = role(instance, operator, 'network');
+        const found = fetchConditionSet(db, document.id);
+        if (found) {
+          must(digest(found.document) === digest(document) && found.author === actor,
+            'duplicate_condition', '该工况编号已用于其他工况目录');
+          return { id: document.id, replayed: true, document: found.document, review: found.preflight };
+        }
+        const net = loadSnapshot(db, instance.current);
+        const reviewCatalog = evaluateCatalog(net, instance.promised, document);
+        insertConditionSet(db, { id: document.id, document, preflight: reviewCatalog,
+          author: actor, createdAt: time() });
+        writeEvent('condition_registered', {
+          catalog: document.id, actor, digest: digest(document),
+          conditions: document.conditions.map(item => item.id), approved: reviewCatalog.approved
+        });
+        return { id: document.id, replayed: false, document, review: reviewCatalog };
+      });
+    },
+    fieldConfirm(operator, name, raw) {
+      object(raw, ['condition', 'topology'], ['id', 'step', 'observedAt']);
+      const conditionId = id(raw.condition);
+      const observed = normalizeTopology(raw.topology);
+      const fingerprint = digest(observed);
+      const step = raw.step === undefined ? null : number(raw.step, 1, 24);
+      if (raw.observedAt !== undefined) date(raw.observedAt);
+      const reportId = typeof raw.id === 'string' && raw.id ? id(raw.id)
+        : `field-${digest({ plan: name, condition: conditionId, step, fingerprint }).slice(0, 40)}`;
+      return db.write(() => {
+        const instance = workspace(db);
+        const actor = role(instance, operator, 'observer');
+        const plan = needPlan(db, name);
+        const { document, preflight } = plan;
+        must(document.conditions !== null, 'condition_not_bound',
+          '该方案是单线路方案，没有绑定线路切换工况；现场阶段确认请使用 observe');
+        const catalogRow = fetchConditionSet(db, document.conditions);
+        must(catalogRow, 'unknown_condition_catalog', '方案引用的工况目录已缺失');
+        const catalog = conditionSet(catalogRow.document);
+        must(catalog.conditions.some(item => item.id === conditionId), 'unknown_condition',
+          `工况目录 ${catalog.id} 没有 ${conditionId}`);
+        const prior = fetchFieldReport(db, reportId);
+        if (prior) {
+          must(prior.plan === name && prior.actor === actor && prior.condition === conditionId
+            && prior.fingerprint === fingerprint, 'field_report_conflict', '该现场报告编号已用于不同提交');
+          return { id: prior.id, replayed: true, assessment: prior.assessment };
+        }
+        const assessment = buildFieldAssessment({
+          planId: name, preflight, obligations: instance.promised,
+          catalog: catalogRow.document, net: observed, conditionId, step
+        });
+        insertFieldReport(db, { id: reportId, plan: name, actor, condition: conditionId, step,
+          fingerprint, document: raw.topology, assessment, createdAt: time() });
+        writeEvent('field_confirmed', {
+          report: reportId, plan: name, actor, condition: conditionId, step,
+          fingerprint, within: assessment.withinApprovedScope, state: assessment.liveState
+        });
+        return { id: reportId, replayed: false, assessment };
+      });
+    },
+    fieldReport(name, reportId) {
+      return db.read(() => {
+        needPlan(db, name);
+        const report = fetchFieldReport(db, id(reportId));
+        must(report && report.plan === name, 'unknown_field_report', '没有该现场工况报告');
+        return { id: report.id, plan: report.plan, actor: report.actor, condition: report.condition,
+          step: report.step, fingerprint: report.fingerprint, createdAt: report.createdAt,
+          assessment: report.assessment };
+      });
+    },
+    conditionCatalog(name) {
+      return db.read(() => {
+        const row = fetchConditionSet(db, id(name));
+        must(row, 'unknown_condition_catalog', '没有该工况目录');
+        return { id: row.id, document: row.document, review: row.preflight, author: row.author, createdAt: row.createdAt };
       });
     },
     approve(operator, name, finalHash) {

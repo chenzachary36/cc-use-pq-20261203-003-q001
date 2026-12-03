@@ -2,7 +2,7 @@ import { array, description, id, indexed, must, number, object, options, ordered
 
 const CATEGORIES = ['required', 'isolated'];
 
-function selection(raw) {
+export function selection(raw) {
   object(raw, [], ['zone', 'endpoint']);
   must(Object.keys(raw).length === 1, 'bad_selector', '连接范围须指定一个分区或一个终端');
   return raw.zone !== undefined ? { zone: id(raw.zone) } : { endpoint: id(raw.endpoint) };

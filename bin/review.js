@@ -5,16 +5,26 @@ import { inventory, matchInventory } from '../verification/coverage.js';
 import { normalizeTopology } from '../policy/topology.js';
 import { digest, must, number } from '../policy/values.js';
 import { review } from '../verification/review.js';
+import { evaluateCatalog } from '../verification/scenarios.js';
 
 const help = {
   usage: 'node bin/review.js 命令 参数',
   commands: [
-    'check 拓扑 承诺',
+    'check 拓扑 承诺 [工况目录]',
+    'condition-check 拓扑 承诺 工况目录',
+    'scenario-check 拓扑 承诺 工况目录',
+    'switch-check 拓扑 承诺 工况目录',
     'coverage 拓扑 承诺 服务清单',
     'initialize 记录库 登记文件',
+    'conditions 记录库 设计者 工况文件',
+    'scenarios 记录库 设计者 工况文件',
+    'condition-catalog 记录库 工况编号',
     'register 记录库 设计者 变更方案',
     'approve 记录库 安全审核员 方案编号 末阶段指纹',
     'observe 记录库 观察员 方案编号 现场观察',
+    'field 记录库 观察员 方案编号 现场工况',
+    'field-check 记录库 观察员 方案编号 现场工况',
+    'field-report 记录库 方案编号 现场报告编号',
     'reconcile 记录库 安全审核员 方案编号 恢复观察',
     'restore-report 记录库 方案编号',
     'status 记录库 [方案编号]',
@@ -49,6 +59,13 @@ async function handle(api, action, args) {
     case 'initialize':
       arity(args, 1);
       return api.initialize(await input(one));
+    case 'conditions':
+    case 'scenarios':
+      arity(args, 2);
+      return api.registerConditions(one, await input(two));
+    case 'condition-catalog':
+      arity(args, 1);
+      return api.conditionCatalog(one);
     case 'register':
       arity(args, 2);
       return api.register(one, await input(two));
@@ -58,6 +75,13 @@ async function handle(api, action, args) {
     case 'observe':
       arity(args, 3);
       return api.observe(one, two, await input(three));
+    case 'field':
+    case 'field-check':
+      arity(args, 3);
+      return api.fieldConfirm(one, two, await input(three));
+    case 'field-report':
+      arity(args, 2, 2);
+      return api.fieldReport(one, two);
     case 'reconcile':
       arity(args, 3);
       return api.reconcile(one, two, await input(three));
@@ -95,9 +119,20 @@ async function main() {
     return help;
   }
   if (action === 'check') {
-    arity(rest, 1);
+    arity(rest, 1, 2);
     const net = normalizeTopology(await input(first));
-    return { fingerprint: digest(net), report: review(net, await input(rest[0])) };
+    const report = review(net, await input(rest[0]));
+    if (rest[1] === undefined) {
+      return { fingerprint: digest(net), report };
+    }
+    const scenarios = evaluateCatalog(net, await input(rest[0]), await input(rest[1]));
+    return { fingerprint: digest(net), report, scenarios, passed: scenarios.approved };
+  }
+  if (action === 'condition-check' || action === 'scenario-check' || action === 'switch-check') {
+    arity(rest, 2);
+    const net = normalizeTopology(await input(first));
+    const report = evaluateCatalog(net, await input(rest[0]), await input(rest[1]));
+    return { fingerprint: digest(net), report, passed: report.approved };
   }
   if (action === 'coverage') {
     arity(rest, 2);

@@ -28,6 +28,18 @@ export function checkProjections(db, events, state) {
         status: 'proposed', observed: new Map(), base: event.base, event: row.sequence });
       continue;
     }
+    if (event.kind === 'condition_registered') {
+      if (!sameOperator(state, event.actor, 'network') || !event.catalog) {
+        invalid('condition_registration_authorization');
+      }
+      continue;
+    }
+    if (event.kind === 'field_confirmed') {
+      if (!sameOperator(state, event.actor, 'observer') || !plans.has(event.plan)) {
+        invalid('field_confirmation_authorization');
+      }
+      continue;
+    }
 
     const plan = plans.get(event.plan);
     if (!plan) {
